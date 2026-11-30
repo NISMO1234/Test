@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">مرتب‌ساز قسمت‌ها</string>
+
+    <!-- سرصفحه -->
+    <string name="title">مرتب‌ساز قسمت‌ها</string>
+    <string name="subtitle">نام فایل‌های سریال را استاندارد و مرتب کنید</string>
+    <string name="clear_all">پاک کردن همه</string>
+    <string name="cleared">ورودی‌ها پاک شد</string>
+    <string name="undo">بازگرداندن</string>
+
+    <!-- ورودی‌ها -->
+    <string name="series_label">نام سریال</string>
+    <string name="series_placeholder">مثلاً Vikings</string>
+    <string name="series_required">نام سریال را وارد کنید</string>
+    <string name="files_label">نام فایل‌ها</string>
+    <string name="files_placeholder">Vikings.S01E13.1080p.WEB-DL.x265.mkv\nVikings.S01E14.720p.BluRay.x264.mp4</string>
+    <string name="files_supporting">هر نام فایل در یک خط</string>
+    <string name="paste">چسباندن</string>
+    <string name="pick_files">انتخاب فایل</string>
+    <string name="clipboard_empty">چیزی برای چسباندن پیدا نشد</string>
+    <string name="files_added">%1$s نام فایل اضافه شد</string>
+
+    <!-- گزینه‌ها -->
+    <string name="option_remove_duplicates">حذف تکراری‌ها</string>
+    <string name="option_keep_extension">حفظ پسوند فایل</string>
+
+    <!-- نتیجه -->
+    <string name="results_title">نتیجه</string>
+    <string name="results_count">%1$s قسمت</string>
+    <string name="duplicates_removed">%1$s مورد تکراری حذف شد</string>
+    <string name="season_header">فصل %1$s</string>
+    <string name="season_header_count">%1$s قسمت</string>
+    <string name="copy">کپی</string>
+    <string name="copy_all">کپی همه</string>
+    <string name="copied_one">کپی شد</string>
+    <string name="copied_all">%1$s نام کپی شد</string>
+    <string name="duplicate_badge">تکراری</string>
+
+    <!-- فایل‌های ناشناخته -->
+    <string name="unrecognized_title">فصل و قسمت پیدا نشد</string>
+    <string name="unrecognized_hint">در این نام‌ها الگوی S01E01، 1x01 یا Season 1 Episode 1 دیده نشد.</string>
+
+    <!-- حالت خالی -->
+    <string name="empty_title">نتیجه اینجا نمایش داده می‌شود</string>
+    <string name="empty_body">نام سریال را بنویسید و نام فایل‌ها را بچسبانید یا انتخاب کنید.</string>
+</resources>
