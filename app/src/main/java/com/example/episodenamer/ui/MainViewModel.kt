@@ -1,7 +1,10 @@
 package com.example.episodenamer.ui
 
+import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
@@ -9,12 +12,11 @@ import androidx.lifecycle.ViewModel
 import com.example.episodenamer.domain.RenameEngine
 import com.example.episodenamer.domain.RenameOptions
 import com.example.episodenamer.domain.RenameResult
+import com.example.episodenamer.domain.RenamedFile
+import com.example.episodenamer.util.FileRenamer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/**
- * وضعیت صفحه. ورودی‌ها در [SavedStateHandle] هم ذخیره می‌شوند تا با چرخش صفحه
- * یا بسته‌شدن پردازش توسط سیستم از دست نروند. نتیجه همیشه از روی ورودی‌ها
- * محاسبه می‌شود (derived)، پس هیچ‌وقت با ورودی ناهماهنگ نیست.
- */
 class MainViewModel(private val savedStateHandle: SavedStateHandle) : ViewModel() {
 
     var seriesName by mutableStateOf(savedStateHandle.get<String>(KEY_SERIES).orEmpty())
@@ -28,6 +30,8 @@ class MainViewModel(private val savedStateHandle: SavedStateHandle) : ViewModel(
 
     var keepExtension by mutableStateOf(savedStateHandle.get<Boolean>(KEY_EXT) ?: false)
         private set
+
+    private val fileUris = mutableStateMapOf<String, Uri>()
 
     val showSeriesNameError: Boolean by derivedStateOf {
         filesText.isNotBlank() && seriesName.isBlank()
@@ -52,7 +56,13 @@ class MainViewModel(private val savedStateHandle: SavedStateHandle) : ViewModel(
         }
     }
 
+    val renamableCount: Int by derivedStateOf {
+        result.renamed.count { fileUris.containsKey(it.original) }
+    }
+
     private var lastCleared: Pair<String, String>? = null
+
+    fun canRenameFile(originalName: String): Boolean = fileUris.containsKey(originalName)
 
     fun onSeriesNameChange(value: String) {
         seriesName = value
@@ -74,7 +84,6 @@ class MainViewModel(private val savedStateHandle: SavedStateHandle) : ViewModel(
         savedStateHandle[KEY_EXT] = value
     }
 
-    /** متن (یک یا چند خط) را به انتهای فهرست فایل‌ها اضافه می‌کند. تعداد خط‌های اضافه‌شده را برمی‌گرداند. */
     fun appendFiles(text: String): Int {
         val added = text.lineSequence().count { it.isNotBlank() }
         if (added == 0) return 0
@@ -83,10 +92,86 @@ class MainViewModel(private val savedStateHandle: SavedStateHandle) : ViewModel(
         return added
     }
 
-    /** همهٔ ورودی‌ها را پاک می‌کند؛ اگر چیزی برای پاک‌کردن نبود false برمی‌گرداند. */
+    fun appendPickedFiles(pairs: List<Pair<String, Uri>>): Int {
+        if (pairs.isEmpty()) return 0
+        for ((name, uri) in pairs) {
+            fileUris[name] = uri
+        }
+        return appendFiles(pairs.joinToString("\n") { it.first })
+    }
+
+    private fun replaceFileNameInText(oldName: String, newName: String) {
+        val updatedLines = filesText.lines().map { line ->
+            if (line.trim() == oldName) newName else line
+        }
+        onFilesTextChange(updatedLines.joinToString("\n"))
+    }
+
+    suspend fun renameSingleFile(context: Context, file: RenamedFile): Boolean {
+        val uri = fileUris[file.original] ?: return false
+        val targetName = FileRenamer.buildPhysicalTargetName(file.original, file.newName)
+        if (targetName == file.original) return true
+
+        val res = withContext(Dispatchers.IO) {
+            FileRenamer.renameUri(context, uri, targetName)
+        }
+        val newUri = res.getOrNull() ?: return false
+        fileUris.remove(file.original)
+        fileUris[targetName] = newUri
+        replaceFileNameInText(file.original, targetName)
+        return true
+    }
+
+    suspend fun renameAllFiles(context: Context): Pair<Int, Int> {
+        val items = result.renamed.filter { fileUris.containsKey(it.original) }
+        var success = 0
+        var failed = 0
+        val usedTargets = HashSet<String>()
+
+        for (file in items) {
+            val uri = fileUris[file.original] ?: continue
+            val baseTarget = FileRenamer.buildPhysicalTargetName(file.original, file.newName)
+            var finalTarget = baseTarget
+            if (finalTarget != file.original && !usedTargets.add(finalTarget)) {
+                val dot = baseTarget.lastIndexOf('.')
+                val stem = if (dot > 0) baseTarget.substring(0, dot) else baseTarget
+                val ext = if (dot > 0) baseTarget.substring(dot) else ""
+                var counter = 2
+                while (true) {
+                    val candidate = "$stem ($counter)$ext"
+                    if (usedTargets.add(candidate)) {
+                        finalTarget = candidate
+                        break
+                    }
+                    counter++
+                }
+            }
+
+            if (finalTarget == file.original) {
+                success++
+                continue
+            }
+
+            val res = withContext(Dispatchers.IO) {
+                FileRenamer.renameUri(context, uri, finalTarget)
+            }
+            val newUri = res.getOrNull()
+            if (newUri != null) {
+                fileUris.remove(file.original)
+                fileUris[finalTarget] = newUri
+                replaceFileNameInText(file.original, finalTarget)
+                success++
+            } else {
+                failed++
+            }
+        }
+        return success to failed
+    }
+
     fun clearAll(): Boolean {
         if (!hasAnyInput) return false
         lastCleared = seriesName to filesText
+        fileUris.clear()
         onSeriesNameChange("")
         onFilesTextChange("")
         return true

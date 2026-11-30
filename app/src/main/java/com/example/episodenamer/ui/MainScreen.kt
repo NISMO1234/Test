@@ -1,5 +1,6 @@
 package com.example.episodenamer.ui
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Warning
@@ -52,8 +54,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +81,7 @@ import com.example.episodenamer.domain.EpisodeId
 import com.example.episodenamer.domain.RenamedFile
 import com.example.episodenamer.ui.theme.EpisodeNamerTheme
 import com.example.episodenamer.util.ClipboardHelper
+import com.example.episodenamer.util.FileRenamer
 import com.example.episodenamer.util.PickedFileNames
 import com.example.episodenamer.util.toPersianDigits
 import kotlinx.coroutines.launch
@@ -86,6 +92,7 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
     val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    var isRenaming by remember { mutableStateOf(false) }
 
     fun showMessage(message: String, actionLabel: String? = null, onAction: () -> Unit = {}) {
         scope.launch {
@@ -102,10 +109,38 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
     val pickFiles = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
-        val names = uris.mapNotNull { PickedFileNames.displayName(context, it) }
-        if (names.isNotEmpty()) {
-            viewModel.appendFiles(names.joinToString("\n"))
-            showMessage(context.getString(R.string.files_added, names.size.toPersianDigits()))
+        val pairs = uris.mapNotNull { uri ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            PickedFileNames.displayName(context, uri)?.let { name -> name to uri }
+        }
+        if (pairs.isNotEmpty()) {
+            viewModel.appendPickedFiles(pairs)
+            showMessage(context.getString(R.string.files_added, pairs.size.toPersianDigits()))
+        }
+    }
+
+    val pickFolder = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+            val pairs = FileRenamer.listFolderFiles(context, treeUri)
+            if (pairs.isNotEmpty()) {
+                viewModel.appendPickedFiles(pairs)
+                showMessage(context.getString(R.string.files_added, pairs.size.toPersianDigits()))
+            } else {
+                showMessage("فایلی در این پوشه پیدا نشد")
+            }
         }
     }
 
@@ -129,6 +164,34 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
     val onCopyAll: () -> Unit = {
         ClipboardHelper.copy(context, result.joinedNames())
         showMessage(context.getString(R.string.copied_all, result.renamed.size.toPersianDigits()))
+    }
+
+    val onRenameOne: (RenamedFile) -> Unit = { file ->
+        if (!isRenaming) {
+            scope.launch {
+                isRenaming = true
+                val ok = viewModel.renameSingleFile(context, file)
+                isRenaming = false
+                showMessage(
+                    if (ok) "نام فایل تغییر کرد"
+                    else "تغییر نام انجام نشد (از «انتخاب کل پوشه» استفاده کنید)"
+                )
+            }
+        }
+    }
+
+    val onRenameAll: () -> Unit = {
+        if (!isRenaming) {
+            scope.launch {
+                isRenaming = true
+                val (ok, fail) = viewModel.renameAllFiles(context)
+                isRenaming = false
+                showMessage(
+                    if (fail == 0) "نام ${ok.toPersianDigits()} فایل تغییر کرد"
+                    else "${ok.toPersianDigits()} موفق، ${fail.toPersianDigits()} ناموفق (از «انتخاب کل پوشه» استفاده کنید)"
+                )
+            }
+        }
     }
 
     val onClear: () -> Unit = {
@@ -167,7 +230,8 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
                     filesText = viewModel.filesText,
                     onFilesTextChange = viewModel::onFilesTextChange,
                     onPaste = onPaste,
-                    onPickFiles = { pickFiles.launch(arrayOf("*/*")) }
+                    onPickFiles = { pickFiles.launch(arrayOf("*/*")) },
+                    onPickFolder = { pickFolder.launch(null) }
                 )
             }
 
@@ -188,415 +252,61 @@ fun MainScreen(viewModel: MainViewModel = viewModel()) {
                 item(key = "results-header") {
                     ResultsHeader(
                         count = result.renamed.size,
-                        removedDuplicates = result.removedDuplicates,
-                        onCopyAll = onCopyAll
-                    )
-                }
-                seasons.forEach { (season, files) ->
-                    item(key = "season-$season") {
-                        SeasonHeader(season = season, count = files.size)
-                    }
-                    items(files) { file ->
-                        ResultItem(file = file, onCopy = { onCopyOne(file.newName) })
-                    }
-                }
-            }
+                        removedDu
+ضcd ~/storage/downloads/EpisodeNamer
 
-            if (result.unrecognized.isNotEmpty()) {
-                item(key = "unrecognized-header") { UnrecognizedHeader() }
-                items(result.unrecognized) { name -> UnrecognizedItem(name) }
-            }
-        }
-    }
-}
+cat << 'EOF' > app/src/main/java/com/example/episodenamer/util/FileRenamer.kt
+package com.example.episodenamer.util
 
-@Composable
-private fun Header(canClear: Boolean, onClear: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.title),
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = stringResource(R.string.subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        FilledTonalIconButton(onClick = onClear, enabled = canClear) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteSweep,
-                contentDescription = stringResource(R.string.clear_all)
-            )
-        }
-    }
-}
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
 
-@Composable
-private fun InputCard(
-    seriesName: String,
-    showSeriesError: Boolean,
-    onSeriesNameChange: (String) -> Unit,
-    filesText: String,
-    onFilesTextChange: (String) -> Unit,
-    onPaste: () -> Unit,
-    onPickFiles: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+object FileRenamer {
+
+    fun listFolderFiles(context: Context, treeUri: Uri): List<Pair<String, Uri>> {
+        val result = mutableListOf<Pair<String, Uri>>()
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
         )
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            OutlinedTextField(
-                value = seriesName,
-                onValueChange = onSeriesNameChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.series_label)) },
-                placeholder = { Text(stringResource(R.string.series_placeholder)) },
-                leadingIcon = { Icon(Icons.Rounded.Movie, contentDescription = null) },
-                supportingText = if (showSeriesError) {
-                    { Text(stringResource(R.string.series_required)) }
-                } else null,
-                isError = showSeriesError,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Words,
-                    imeAction = ImeAction.Next
-                ),
-                shape = RoundedCornerShape(16.dp)
-            )
-
-            OutlinedTextField(
-                value = filesText,
-                onValueChange = onFilesTextChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text(stringResource(R.string.files_label)) },
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.files_placeholder),
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            textDirection = TextDirection.Ltr
-                        )
-                    )
-                },
-                supportingText = { Text(stringResource(R.string.files_supporting)) },
-                minLines = 5,
-                maxLines = 9,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
-                shape = RoundedCornerShape(16.dp)
-            )
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = onPaste, modifier = Modifier.weight(1f)) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentPaste,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.paste))
-                }
-                OutlinedButton(onClick = onPickFiles, modifier = Modifier.weight(1f)) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.pick_files))
+        runCatching {
+            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || nameIdx < 0) continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val docId = cursor.getString(idIdx) ?: continue
+                    val name = cursor.getString(nameIdx) ?: continue
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    result += name to docUri
                 }
             }
         }
+        return result
     }
-}
 
-@Composable
-private fun OptionsRow(
-    removeDuplicates: Boolean,
-    keepExtension: Boolean,
-    onRemoveDuplicatesChange: (Boolean) -> Unit,
-    onKeepExtensionChange: (Boolean) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        OptionChip(
-            label = stringResource(R.string.option_remove_duplicates),
-            selected = removeDuplicates,
-            onClick = { onRemoveDuplicatesChange(!removeDuplicates) }
-        )
-        OptionChip(
-            label = stringResource(R.string.option_keep_extension),
-            selected = keepExtension,
-            onClick = { onKeepExtensionChange(!keepExtension) }
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun OptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    FilterChip(
-        selected = selected,
-        onClick = onClick,
-        label = { Text(label) },
-        leadingIcon = if (selected) {
-            {
-                Icon(
-                    imageVector = Icons.Rounded.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(FilterChipDefaults.IconSize)
-                )
-            }
-        } else null
-    )
-}
-
-@Composable
-private fun ResultsHeader(count: Int, removedDuplicates: Int, onCopyAll: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.results_title),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = stringResource(R.string.results_count, count.toPersianDigits()),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (removedDuplicates > 0) {
-                Text(
-                    text = stringResource(
-                        R.string.duplicates_removed,
-                        removedDuplicates.toPersianDigits()
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        Button(onClick = onCopyAll) {
-            Icon(
-                imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.copy_all))
+    fun buildPhysicalTargetName(originalName: String, generatedNewName: String): String {
+        val dot = originalName.lastIndexOf('.')
+        if (dot <= 0 || dot == originalName.lastIndex) return generatedNewName
+        val ext = originalName.substring(dot + 1)
+        if (ext.isBlank() || ext.length > 6) return generatedNewName
+        val suffix = ".$ext"
+        return if (generatedNewName.endsWith(suffix, ignoreCase = true)) {
+            generatedNewName
+        } else {
+            "$generatedNewName$suffix"
         }
     }
-}
 
-@Composable
-private fun SeasonHeader(season: Int, count: Int) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = stringResource(R.string.season_header, season.toPersianDigits()),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = stringResource(R.string.season_header_count, count.toPersianDigits()),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-private fun ResultItem(file: RenamedFile, onCopy: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        )
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = file.newName,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        textDirection = TextDirection.Ltr
-                    ),
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Right,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text(
-                    text = file.original,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        textDirection = TextDirection.Ltr
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Right,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (file.isDuplicate) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.padding(top = 6.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.duplicate_badge),
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-            }
-            IconButton(onClick = onCopy) {
-                Icon(
-                    imageVector = Icons.Rounded.ContentCopy,
-                    contentDescription = stringResource(R.string.copy)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun UnrecognizedHeader() {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = Icons.Rounded.Warning,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                text = stringResource(R.string.unrecognized_title),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.error
-            )
-        }
-        Text(
-            text = stringResource(R.string.unrecognized_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
-@Composable
-private fun UnrecognizedItem(name: String) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer
-        )
-    ) {
-        Text(
-            text = name,
-            style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
-            textAlign = TextAlign.Right,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        )
-    }
-}
-
-@Composable
-private fun EmptyState() {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(64.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.secondaryContainer),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Movie,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                modifier = Modifier.size(28.dp)
-            )
-        }
-        Spacer(Modifier.size(4.dp))
-        Text(
-            text = stringResource(R.string.empty_title),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center
-        )
-        Text(
-            text = stringResource(R.string.empty_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
-        )
-    }
-}
-
-@Preview(showBackground = true)
-@Composable
-private fun ResultItemPreview() {
-    EpisodeNamerTheme {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            ResultItem(
-                file = RenamedFile(
-                    original = "Vikings.S01E13.1080p.WEB-DL.x265.mkv",
-                    episode = EpisodeId(season = 1, episode = 13),
-                    newName = "Vikings S01E13",
-                    isDuplicate = true
-                ),
-                onCopy = {}
-            )
-        }
+    fun renameUri(context: Context, uri: Uri, targetName: String): Result<Uri> = runCatching {
+        DocumentsContract.renameDocument(context.contentResolver, uri, targetName)
+            ?: error("Rename failed")
     }
 }
